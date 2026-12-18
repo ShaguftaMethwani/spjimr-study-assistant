@@ -7,18 +7,22 @@
  */
 
 const CONFIG = {
-  // Destination email address(es) for reminders and digests.
-  // Accepts a single address ('you@gmail.com'), comma-separated addresses
-  // ('a@spjimr.org, b@gmail.com'), or an array of addresses.
+  // Default destination To: email address(es) for reminders and digests.
   // Leave blank ('') to fall back to the active Google account running the script.
-  RECIPIENT_EMAIL: '', // e.g. 'your.email@spjimr.org' (blank = active Google account)
+  RECIPIENT_EMAIL: '', // e.g. 'your.email@spjimr.org'
 
-  // Optional BCC recipient(s) — accepts a single address, comma-separated string,
-  // or an array of addresses (e.g. ['classmate1@spjimr.org', 'classmate2@spjimr.org']).
+  // Fallback BCC recipient(s) if a workflow does not specify its own BCC_EMAILS.
   BCC_EMAILS: [],
+
+  // Personal recipient used ONLY by testDryRunPreview() (no BCC, no idempotency updates).
+  // Leave blank ('') to fall back to RECIPIENT_EMAIL or the active Google account.
+  DRY_RUN_RECIPIENT_EMAIL: '', // e.g. 'your.email@spjimr.org'
 
   // Display name shown as the sender in Gmail
   EMAIL_SENDER_NAME: 'SPJIMR Study Assistant',
+
+  // Public GitHub repository URL shown in email footers (leave '' to omit)
+  GITHUB_REPO_URL: 'https://github.com/ShaguftaMethwani/spjimr-study-assistant',
 
   // Project timezone (must match appsscript.json)
   TIMEZONE: 'Asia/Kolkata',
@@ -45,6 +49,10 @@ const CONFIG = {
 
   // Weekend / Daily Class & URL Reminder settings
   CLASS_REMINDER: {
+    // Per-workflow recipient overrides (RECIPIENT_EMAIL blank = uses CONFIG.RECIPIENT_EMAIL)
+    RECIPIENT_EMAIL: '',
+    BCC_EMAILS: '', // e.g. 'your-division-list@spjimr.org' (or '' for personal-only)
+
     // 'WEEKEND_FIXED'  = Saturday & Sunday mornings at WEEKEND_SEND_HOUR_IST (8:00 AM IST, zero weekday/polling runs)
     // 'PRECISION_GATE' = Daily planner + 5-min ticker (~30 min before first class)
     // 'ONE_OFF_AT'     = Daily planner + one-off .at() trigger (~30 min before first class)
@@ -101,13 +109,17 @@ const CONFIG = {
     ]
   },
 
-  // 5-Day Assignment & Deadline Digest settings
+  // 7-Day Assignment & Deadline Digest settings
   ASSIGNMENT_DIGEST: {
-    INTERVAL_DAYS: 5,               // Send digest once every 5 days
+    // Per-workflow recipient overrides (RECIPIENT_EMAIL blank = uses CONFIG.RECIPIENT_EMAIL)
+    RECIPIENT_EMAIL: '',
+    BCC_EMAILS: '', // e.g. 'your-batch-list@spjimr.org' (or '' for personal-only)
+
+    INTERVAL_DAYS: 7,               // Send digest once every 7 days
     CHECK_HOUR_IST: 8,              // 8:00 AM IST daily check
     GMAIL_LOOKBACK_DAYS: 35,        // Search Gmail over the past 35 days
     CALENDAR_LOOKAHEAD_DAYS: 45,    // Scan ahead window (for future deliverables)
-    URGENT_WINDOW_DAYS: 5,          // Items due within 5 days highlighted as Urgent
+    URGENT_WINDOW_DAYS: 7,          // Items due within 7 days highlighted as Urgent
     MAX_GMAIL_THREADS: 120,         // Safety cap per query to stay well under GAS quotas
     // Keep false so Google Calendar classes/inductions (handled by ClassScheduler)
     // do not pollute the Deadlines Digest:
@@ -172,6 +184,8 @@ const CONFIG = {
   GEMINI: {
     API_KEY_PROPERTY: 'GEMINI_API_KEY',
     MODEL: 'gemini-2.5-flash',
+    FALLBACK_MODEL: 'gemini-2.5-flash-lite',
+    RETRY_DELAY_MS: 1200,
     USE_AI_FIRST_FOR_FACULTY: true,
     BATCH_SIZE: 5,                  // Emails analyzed per Gemini request
     MAX_BATCHES_PER_RUN: 6,         // Up to 30 uncached emails per run (6 API calls)
@@ -207,13 +221,32 @@ function normalizeEmailList_(raw) {
 }
 
 /**
- * Resolves the configured primary To: destination email address(es) into a comma-separated
- * string suitable for GmailApp.sendEmail(). Falls back to the active user's email if unset.
+ * Returns the workflow sub-config ('CLASS' -> CONFIG.CLASS_REMINDER, 'ASSIGNMENT' -> CONFIG.ASSIGNMENT_DIGEST).
  *
+ * @param {string=} workflow
+ * @returns {Object|null}
+ */
+function getWorkflowConfig_(workflow) {
+  if (workflow === 'CLASS') return CONFIG.CLASS_REMINDER;
+  if (workflow === 'ASSIGNMENT') return CONFIG.ASSIGNMENT_DIGEST;
+  return null;
+}
+
+/**
+ * Resolves the configured primary To: destination email address(es) for a workflow
+ * into a comma-separated string suitable for GmailApp.sendEmail().
+ * Falls back to CONFIG.RECIPIENT_EMAIL, then Session.getActiveUser().getEmail().
+ *
+ * @param {string=} workflow Optional 'CLASS' | 'ASSIGNMENT'
  * @returns {string} Validated recipient email string.
  */
-function getRecipientEmails() {
-  const list = normalizeEmailList_(CONFIG.RECIPIENT_EMAIL);
+function getRecipientEmails(workflow) {
+  const wfCfg = getWorkflowConfig_(workflow);
+  let list = wfCfg && wfCfg.RECIPIENT_EMAIL ? normalizeEmailList_(wfCfg.RECIPIENT_EMAIL) : [];
+
+  if (list.length === 0) {
+    list = normalizeEmailList_(CONFIG.RECIPIENT_EMAIL);
+  }
 
   if (list.length === 0) {
     const active = Session.getActiveUser().getEmail();
@@ -227,12 +260,18 @@ function getRecipientEmails() {
 }
 
 /**
- * Resolves optional BCC recipient email address(es) into a comma-separated string (or '').
+ * Resolves optional BCC recipient email address(es) for a workflow into a comma-separated string (or '').
+ * Uses the workflow's BCC_EMAILS if explicitly defined, otherwise falls back to CONFIG.BCC_EMAILS.
  *
+ * @param {string=} workflow Optional 'CLASS' | 'ASSIGNMENT'
  * @returns {string}
  */
-function getBccEmails() {
-  return normalizeEmailList_(CONFIG.BCC_EMAILS).join(', ');
+function getBccEmails(workflow) {
+  const wfCfg = getWorkflowConfig_(workflow);
+  const raw = (wfCfg && wfCfg.BCC_EMAILS !== undefined && wfCfg.BCC_EMAILS !== null)
+    ? wfCfg.BCC_EMAILS
+    : CONFIG.BCC_EMAILS;
+  return normalizeEmailList_(raw).join(', ');
 }
 
 /**
@@ -270,8 +309,8 @@ function containsIgnoredKeyword_() {
  *
  * @returns {boolean}
  */
-function isBroadcastMode() {
-  return Boolean((CONFIG.PRIVACY && CONFIG.PRIVACY.BROADCAST_MODE) || getBccEmails().length > 0);
+function isBroadcastMode(workflow) {
+  return Boolean((CONFIG.PRIVACY && CONFIG.PRIVACY.BROADCAST_MODE) || getBccEmails(workflow).length > 0);
 }
 
 /**
@@ -284,7 +323,7 @@ function isBroadcastMode() {
  * @returns {boolean}
  */
 function isCalendarEventAllowedForSharing_(calendarId, ev) {
-  if (!isBroadcastMode() || calendarId !== 'primary') {
+  if (!isBroadcastMode('CLASS') || calendarId !== 'primary') {
     return true;
   }
 
@@ -306,14 +345,15 @@ function isCalendarEventAllowedForSharing_(calendarId, ev) {
 }
 
 /**
- * Sends a formatted email payload to CONFIG.RECIPIENT_EMAIL and optional CONFIG.BCC_EMAILS.
+ * Sends a formatted email payload to the workflow's To: and optional BCC: recipients.
  *
  * @param {{ subject: string, plainText: string, htmlBody: string }} emailPayload
+ * @param {string=} workflow Optional 'CLASS' | 'ASSIGNMENT'
  * @returns {{ to: string, bcc: string }}
  */
-function sendAssistantEmail_(emailPayload) {
-  const to = getRecipientEmails();
-  const bcc = getBccEmails();
+function sendAssistantEmail_(emailPayload, workflow) {
+  const to = getRecipientEmails(workflow);
+  const bcc = getBccEmails(workflow);
   const options = {
     htmlBody: emailPayload.htmlBody,
     name: CONFIG.EMAIL_SENDER_NAME
@@ -323,6 +363,29 @@ function sendAssistantEmail_(emailPayload) {
   }
   GmailApp.sendEmail(to, emailPayload.subject, emailPayload.plainText, options);
   return { to: to, bcc: bcc };
+}
+
+/**
+ * Sends a dry-run preview email strictly to CONFIG.DRY_RUN_RECIPIENT_EMAIL (never BCC).
+ *
+ * @param {{ subject: string, plainText: string, htmlBody: string }} emailPayload
+ * @returns {string} The recipient email address sent to.
+ */
+function sendDryRunEmail_(emailPayload) {
+  let list = normalizeEmailList_(CONFIG.DRY_RUN_RECIPIENT_EMAIL);
+  if (list.length === 0) {
+    list = normalizeEmailList_(CONFIG.RECIPIENT_EMAIL);
+  }
+  const to = list.length > 0 ? list.join(', ') : Session.getActiveUser().getEmail();
+  if (!to) {
+    throw new Error('No DRY_RUN_RECIPIENT_EMAIL configured and active user email is empty.');
+  }
+
+  GmailApp.sendEmail(to, '[DRY RUN] ' + emailPayload.subject, emailPayload.plainText, {
+    htmlBody: emailPayload.htmlBody,
+    name: CONFIG.EMAIL_SENDER_NAME
+  });
+  return to;
 }
 
 /**
@@ -436,7 +499,7 @@ function getNextClassReminderText(referenceDate) {
  */
 function getNextAssignmentDigestText(referenceDate, nextScheduledDate) {
   const ref = referenceDate || new Date();
-  const target = nextScheduledDate || addDaysInTz(ref, CONFIG.ASSIGNMENT_DIGEST.INTERVAL_DAYS || 5);
+  const target = nextScheduledDate || addDaysInTz(ref, CONFIG.ASSIGNMENT_DIGEST.INTERVAL_DAYS || 7);
   const sendTime = formatHourIst_(CONFIG.ASSIGNMENT_DIGEST.CHECK_HOUR_IST);
   return formatInTz(target, 'EEE, dd MMM yyyy') + ' around ' + sendTime;
 }

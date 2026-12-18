@@ -2,11 +2,11 @@
  * AssignmentAnalyzer.gs
  * Scans Gmail (Wisenet, Turnitin, @spjimr.org faculty/admin) and Google Calendar (+45d),
  * cross-references submission receipts, filters out non-submission notices,
- * and categorizes deliverables for the 5-day digest.
+ * and categorizes deliverables for the 7-day digest.
  */
 
 /**
- * Daily check (runs ~8:00 AM IST) for the 5-day assignment & deadline digest.
+ * Daily check (runs ~8:00 AM IST) for the 7-day assignment & deadline digest.
  *
  * @param {boolean=} forceSend Optional override for manual test runs.
  * @returns {{ sent: boolean, reason: string, counts?: Object }}
@@ -45,7 +45,7 @@ function executeAssignmentDigestCheck(forceSend) {
     const digestData = analyzeAssignmentsAndDeadlines(now);
     const nextDigestDate = resolveNextAssignmentDigestDate_(now, props, forceSend);
     const emailPayload = buildAssignmentDigestEmail(digestData, now, nextDigestDate);
-    const delivery = sendAssistantEmail_(emailPayload);
+    const delivery = sendAssistantEmail_(emailPayload, 'ASSIGNMENT');
 
     if (!forceSend) {
       props.setProperty(CONFIG.PROP_KEYS.LAST_ASSIGNMENT_EMAIL_DATE, todayKey);
@@ -82,7 +82,7 @@ function executeAssignmentDigestCheck(forceSend) {
  * @returns {Date}
  */
 function resolveNextAssignmentDigestDate_(now, props, forceSend) {
-  const interval = CONFIG.ASSIGNMENT_DIGEST.INTERVAL_DAYS || 5;
+  const interval = CONFIG.ASSIGNMENT_DIGEST.INTERVAL_DAYS || 7;
   if (forceSend && props) {
     const lastSentKey = props.getProperty(CONFIG.PROP_KEYS.LAST_ASSIGNMENT_EMAIL_DATE);
     if (lastSentKey) {
@@ -105,7 +105,7 @@ function resolveNextAssignmentDigestDate_(now, props, forceSend) {
  */
 function analyzeAssignmentsAndDeadlines(referenceDate) {
   const now = referenceDate || new Date();
-  const hideSubmissions = isBroadcastMode() && CONFIG.PRIVACY.HIDE_PERSONAL_SUBMISSIONS;
+  const hideSubmissions = isBroadcastMode('ASSIGNMENT') && CONFIG.PRIVACY.HIDE_PERSONAL_SUBMISSIONS;
   const gmailResult = scanGmailDeliverablesAndReceipts_(now, hideSubmissions);
   const calendarDeliverables = scanCalendarDeadlines_(now);
 
@@ -304,7 +304,7 @@ function classifyGmailMessage_(msg, hideSubmissions) {
   const lowerSubject = subject.toLowerCase();
   const lowerBody = body.toLowerCase();
   const lowerFrom = from.toLowerCase();
-  const stripPersonalLinks = isBroadcastMode() && CONFIG.PRIVACY.STRIP_PERSONAL_GMAIL_LINKS;
+  const stripPersonalLinks = isBroadcastMode('ASSIGNMENT') && CONFIG.PRIVACY.STRIP_PERSONAL_GMAIL_LINKS;
   const gmailUrl = stripPersonalLinks ? '' : ('https://mail.google.com/mail/u/0/#inbox/' + msgId);
 
   // 0. Global ignored content filter (e.g., "dummy") across all messages
@@ -400,7 +400,7 @@ function classifyGmailMessage_(msg, hideSubmissions) {
  * @returns {boolean}
  */
 function isBroadcastSafeFacultyEmail_(from, to, cc, lowerSubject) {
-  if (!isBroadcastMode() || !CONFIG.PRIVACY.FILTER_PERSONAL_EMAILS) {
+  if (!isBroadcastMode('ASSIGNMENT') || !CONFIG.PRIVACY.FILTER_PERSONAL_EMAILS) {
     return true;
   }
 
@@ -697,7 +697,7 @@ function analyzeFacultyEmails_(candidates, now) {
   const results = [];
   const uncached = [];
 
-  const stripPersonalLinks = isBroadcastMode() && CONFIG.PRIVACY.STRIP_PERSONAL_GMAIL_LINKS;
+  const stripPersonalLinks = isBroadcastMode('ASSIGNMENT') && CONFIG.PRIVACY.STRIP_PERSONAL_GMAIL_LINKS;
   sorted.forEach(function (c) {
     const cacheKey = CONFIG.GEMINI.CACHE_PREFIX + c.msgId;
     const cached = props.getProperty(cacheKey);
@@ -760,11 +760,6 @@ function analyzeFacultyEmails_(candidates, now) {
  * @returns {Array<Object>|null}
  */
 function analyzeFacultyBatchWithGemini_(batch, apiKey, props, now) {
-  const endpoint =
-    'https://generativelanguage.googleapis.com/v1beta/models/' +
-    encodeURIComponent(CONFIG.GEMINI.MODEL) +
-    ':generateContent?key=' + encodeURIComponent(apiKey);
-
   const maxChars = CONFIG.GEMINI.MAX_BODY_CHARS_PER_EMAIL || 1800;
   const emailPayload = batch.map(function (c) {
     return {
@@ -776,8 +771,8 @@ function analyzeFacultyBatchWithGemini_(batch, apiKey, props, now) {
     };
   });
 
-  const privacyRule = isBroadcastMode()
-    ? 'IMPORTANT PRIVACY RULE: This digest will be broadcast to the entire PGPM2027 Div-A class. Set isDeliverable=false for ANY personal 1-on-1 email, individual makeup/extension, personal grade/feedback, fee/hostel/disciplinary notice, or anything directed at a single student rather than the whole class/batch.'
+  const privacyRule = isBroadcastMode('ASSIGNMENT')
+    ? 'IMPORTANT PRIVACY RULE: This digest will be broadcast to the SPJIMR PGPM2027 batch. Set isDeliverable=false for ANY personal 1-on-1 email, individual makeup/extension, personal grade/feedback, fee/hostel/disciplinary notice, or anything directed at a single student rather than the whole class/batch.'
     : '';
 
   const prompt = [
@@ -792,32 +787,7 @@ function analyzeFacultyBatchWithGemini_(batch, apiKey, props, now) {
   ].filter(Boolean).join('\n');
 
   try {
-    const resp = UrlFetchApp.fetch(endpoint, {
-      method: 'post',
-      contentType: 'application/json',
-      muteHttpExceptions: true,
-      payload: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.1
-        }
-      })
-    });
-
-    if (resp.getResponseCode() !== 200) {
-      Logger.log('Gemini batch API HTTP ' + resp.getResponseCode() + ' — falling back to regex for batch.');
-      return null;
-    }
-
-    const json = JSON.parse(resp.getContentText());
-    const text = json.candidates &&
-      json.candidates[0] &&
-      json.candidates[0].content &&
-      json.candidates[0].content.parts &&
-      json.candidates[0].content.parts[0] &&
-      json.candidates[0].content.parts[0].text;
-
+    const text = callGeminiWithRetryAndFallback_(apiKey, prompt);
     if (!text) {
       return null;
     }
@@ -875,6 +845,87 @@ function analyzeFacultyBatchWithGemini_(batch, apiKey, props, now) {
     Logger.log('Gemini batch error (falling back to regex): ' + err.message);
     return null;
   }
+}
+
+/**
+ * Calls Gemini with a transient-error retry + fallback model cascade:
+ *   1) Primary MODEL (e.g. gemini-2.5-flash)
+ *   2) Short backoff + retry Primary MODEL
+ *   3) Short backoff + FALLBACK_MODEL (e.g. gemini-2.5-flash-lite)
+ * Returns the extracted response text, or null if all attempts fail.
+ *
+ * @param {string} apiKey
+ * @param {string} prompt
+ * @returns {string|null}
+ */
+function callGeminiWithRetryAndFallback_(apiKey, prompt) {
+  const primary = CONFIG.GEMINI.MODEL || 'gemini-2.5-flash';
+  const fallback = CONFIG.GEMINI.FALLBACK_MODEL || 'gemini-2.5-flash-lite';
+  const delayMs = CONFIG.GEMINI.RETRY_DELAY_MS || 1200;
+
+  const attempts = [primary, primary];
+  if (fallback && fallback !== primary) {
+    attempts.push(fallback);
+  }
+
+  const payload = JSON.stringify({
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      temperature: 0.1
+    }
+  });
+
+  for (let i = 0; i < attempts.length; i++) {
+    if (i > 0 && Utilities.sleep) {
+      Utilities.sleep(delayMs);
+    }
+
+    const modelName = attempts[i];
+    const endpoint =
+      'https://generativelanguage.googleapis.com/v1beta/models/' +
+      encodeURIComponent(modelName) +
+      ':generateContent?key=' + encodeURIComponent(apiKey);
+
+    try {
+      const resp = UrlFetchApp.fetch(endpoint, {
+        method: 'post',
+        contentType: 'application/json',
+        muteHttpExceptions: true,
+        payload: payload
+      });
+
+      const code = resp.getResponseCode();
+      if (code === 200) {
+        const json = JSON.parse(resp.getContentText());
+        const text = json.candidates &&
+          json.candidates[0] &&
+          json.candidates[0].content &&
+          json.candidates[0].content.parts &&
+          json.candidates[0].content.parts[0] &&
+          json.candidates[0].content.parts[0].text;
+        if (text) {
+          if (i > 0) {
+            Logger.log('Gemini batch succeeded on attempt ' + (i + 1) + ' (' + modelName + ').');
+          }
+          return text;
+        }
+        Logger.log('Gemini (' + modelName + ') returned empty candidates on attempt ' + (i + 1) + '.');
+        continue;
+      }
+
+      const isTransient = code === 429 || code === 500 || code === 502 || code === 503 || code === 504;
+      Logger.log('Gemini (' + modelName + ') HTTP ' + code + ' on attempt ' + (i + 1) + '/' + attempts.length + '.');
+      if (!isTransient) {
+        return null;
+      }
+    } catch (err) {
+      Logger.log('Gemini (' + modelName + ') network error on attempt ' + (i + 1) + ': ' + err.message);
+    }
+  }
+
+  Logger.log('All Gemini attempts failed — falling back to regex for batch.');
+  return null;
 }
 
 /**

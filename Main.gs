@@ -48,7 +48,7 @@ function setupTriggers() {
     runMorningPlanner();
   }
 
-  // 3. Daily Assignment Digest Check (~8:00 AM IST; sends once every 5 days)
+  // 3. Daily Assignment Digest Check (~8:00 AM IST; sends once every 7 days)
   ScriptApp.newTrigger('checkAssignmentDigest')
     .timeBased()
     .everyDays(1)
@@ -57,8 +57,8 @@ function setupTriggers() {
 
   Logger.log(
     'Triggers installed successfully (mode=' + CONFIG.CLASS_REMINDER.TRIGGER_MODE +
-    ', recipient=' + getRecipientEmails() +
-    (getBccEmails() ? ', bccCount=' + getBccEmails().split(',').length : '') + ').'
+    ', classTo=' + getRecipientEmails('CLASS') + (getBccEmails('CLASS') ? ', classBcc=' + getBccEmails('CLASS') : '') +
+    ', assignmentTo=' + getRecipientEmails('ASSIGNMENT') + (getBccEmails('ASSIGNMENT') ? ', assignmentBcc=' + getBccEmails('ASSIGNMENT') : '') + ').'
   );
 }
 
@@ -112,7 +112,7 @@ function checkClassReminderTick() {
 
 /**
  * Scheduled entry point: Daily Assignment Digest Check (~8:00 AM IST).
- * Sends an email only when >= 5 days have elapsed since the previous digest.
+ * Sends an email only when >= 7 days have elapsed since the previous digest.
  */
 function checkAssignmentDigest() {
   try {
@@ -132,7 +132,10 @@ function checkAssignmentDigest() {
 function testRunAll() {
   const now = new Date();
   Logger.log('=== SPJIMR Study Assistant Diagnostic Run (' + formatInTz(now, 'yyyy-MM-dd HH:mm:ss z') + ') ===');
-  Logger.log('Recipient(s): ' + getRecipientEmails() + (getBccEmails() ? ' | BCC: ' + getBccEmails() : ''));
+  Logger.log(
+    'Class -> To: ' + getRecipientEmails('CLASS') + (getBccEmails('CLASS') ? ' | BCC: ' + getBccEmails('CLASS') : '') +
+    ' || Assignment -> To: ' + getRecipientEmails('ASSIGNMENT') + (getBccEmails('ASSIGNMENT') ? ' | BCC: ' + getBccEmails('ASSIGNMENT') : '')
+  );
 
   const classes = getMergedClassesForDate(now);
   Logger.log('Today\'s merged classes (' + classes.length + '):');
@@ -168,23 +171,25 @@ function testRunAll() {
 }
 
 /**
- * Dry-run preview: builds both email payloads and prints subjects + plain text to Logs
- * without sending any emails or modifying ScriptProperties.
+ * Dry-run preview: builds both email payloads, logs previews, and emails them ONLY to
+ * CONFIG.DRY_RUN_RECIPIENT_EMAIL (ignoring BCC lists and without touching idempotency state).
  */
 function testDryRunPreview() {
   const now = new Date();
   const classes = getMergedClassesForDate(now);
   if (classes.length > 0) {
     const classEmail = buildDailyClassEmail(classes, now);
-    Logger.log('--- CLASS EMAIL PREVIEW ---\nSubject: ' + classEmail.subject + '\n\n' + classEmail.plainText);
+    const classTo = sendDryRunEmail_(classEmail);
+    Logger.log('--- CLASS EMAIL PREVIEW (sent dry-run to ' + classTo + ') ---\nSubject: ' + classEmail.subject + '\n\n' + classEmail.plainText);
   } else {
-    Logger.log('--- CLASS EMAIL PREVIEW ---\nNo classes scheduled today.');
+    Logger.log('--- CLASS EMAIL PREVIEW ---\nNo classes scheduled today (no class email sent).');
   }
 
   const digestData = analyzeAssignmentsAndDeadlines(now);
   const nextDigestDate = resolveNextAssignmentDigestDate_(now, PropertiesService.getScriptProperties(), true);
   const digestEmail = buildAssignmentDigestEmail(digestData, now, nextDigestDate);
-  Logger.log('--- ASSIGNMENT DIGEST PREVIEW ---\nSubject: ' + digestEmail.subject + '\n\n' + digestEmail.plainText);
+  const digestTo = sendDryRunEmail_(digestEmail);
+  Logger.log('--- ASSIGNMENT DIGEST PREVIEW (sent dry-run to ' + digestTo + ') ---\nSubject: ' + digestEmail.subject + '\n\n' + digestEmail.plainText);
 }
 
 /**
@@ -199,7 +204,7 @@ function testSendClassReminder() {
 }
 
 /**
- * Force-sends the Assignment & Deadline Digest email immediately (bypasses 5-day interval lock).
+ * Force-sends the Assignment & Deadline Digest email immediately (bypasses 7-day interval lock).
  */
 function testSendAssignmentDigest() {
   const result = executeAssignmentDigestCheck(true);

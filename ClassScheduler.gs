@@ -529,7 +529,7 @@ function sendClassScheduleIfEligible_(now, todayKey, props, forceSend, sentReaso
     }
 
     const emailPayload = buildDailyClassEmail(classes, now);
-    const delivery = sendAssistantEmail_(emailPayload);
+    const delivery = sendAssistantEmail_(emailPayload, 'CLASS');
 
     if (!forceSend) {
       props.setProperty(CONFIG.PROP_KEYS.LAST_CLASS_EMAIL_DATE, todayKey);

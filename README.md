@@ -1,9 +1,13 @@
 # SPJIMR Study Assistant (Google Apps Script)
 
-A **$0-cost, serverless** Google Apps Script project designed to run inside `your.email@spjimr.org` that:
-1. Sends an email **every Saturday & Sunday at ~8:00 AM IST** with all of that day's classes and their Zoom/Meet URLs (merging `PGPM2027 Div-A` and official classes on your primary calendar; skips days with no classes).
-2. Sends an email **every 5 days (~8:00 AM IST)** summarizing upcoming assignment deadlines, feedback/exam windows, and faculty-announced deliverables from Gmail.
-3. Includes the exact next scheduled send date/time on every class reminder and deadline digest, with privacy safeguards enabled for batch-wide BCC delivery.
+A **$0-cost, serverless** Google Apps Script automation designed to run inside your Google account (`your.email@spjimr.org`) that:
+1. Sends a **Weekend Class & Zoom Link Reminder** every **Saturday & Sunday at ~8:00 AM IST** with all of that day's classes and Zoom/Meet URLs (merging `PGPM2027 Div-A` and official classes on your primary calendar; skips days with no classes).
+2. Sends a **7-Day Assignment & Deadline Digest** every **7 days (~8:00 AM IST)** summarizing upcoming assignment deadlines, feedback/exam windows, and faculty-announced deliverables from Gmail (AI-analyzed with Gemini + regex fallback).
+3. Includes the exact next scheduled send date/time on every email, with privacy safeguards enabled for batch-wide BCC delivery.
+
+> [!NOTE]
+> **Audience in Current Setup:** In this configuration, the **7-Day Assignment Digest** is sent to the **whole batch** (`ASSIGNMENT_DIGEST.BCC_EMAILS`), while the **Weekend Class Schedule Reminder** is sent **only to Division A** (`CLASS_REMINDER.BCC_EMAILS`).  
+> **Use for Another Division or Personal Use:** Anyone can set this up for their own division (e.g., Div B / Div C) or solely for themselves by following the [Deployment & Setup Guide](#deployment--setup-guide-scriptgooglecom) below and updating `Config.gs`.
 
 ## Project Status
 - [x] Live Gmail & Calendar format analysis completed
@@ -16,12 +20,12 @@ A **$0-cost, serverless** Google Apps Script project designed to run inside `you
 ### 1. Weekend Class & Zoom Link Reminder (Sat & Sun @ 8:00 AM IST)
 ![Weekend Class Reminder Preview](./docs/class-reminder-preview.png)
 
-### 2. 5-Day Assignment & Deadline Digest
-![5-Day Deadlines Digest Preview](./docs/deadlines-digest-preview.png)
+### 2. 7-Day Assignment & Deadline Digest
+![7-Day Deadlines Digest Preview](./docs/deadlines-digest-preview.png)
 
 ## Project Files
 - [`appsscript.json`](./appsscript.json) — Apps Script manifest (`Asia/Kolkata` timezone, minimal OAuth scopes).
-- [`Config.gs`](./Config.gs) — User settings: destination `RECIPIENT_EMAIL`, calendar IDs, 30-min lead time, 5-day interval, exclusion keywords, optional `GEMINI_API_KEY` property name.
+- [`Config.gs`](./Config.gs) — User settings: destination `RECIPIENT_EMAIL`, separate `CLASS_REMINDER.BCC_EMAILS` / `ASSIGNMENT_DIGEST.BCC_EMAILS`, calendar IDs, 7-day interval, exclusion keywords, privacy rules, and Gemini model/fallback settings.
 - [`ClassScheduler.gs`](./ClassScheduler.gs) — Fetches & merges Primary + `PGPM2027 Div-A` events, extracts Zoom/Meet URLs, and manages the two-stage `T - 30m` Precision Gate.
 - [`AssignmentAnalyzer.gs`](./AssignmentAnalyzer.gs) — Scans Gmail (`newer_than:35d`) + Calendar (`+45d`), parses Wisenet reminders & faculty deadline emails, cross-references Wisenet/Turnitin receipts, and supports optional cached Gemini parsing.
 - [`EmailTemplates.gs`](./EmailTemplates.gs) — Mobile-friendly HTML and plain-text templates for both emails.
@@ -51,13 +55,21 @@ Create (or rename `Code.gs` to) the following script files in the Apps Script ed
 
 ### 4. Configure Settings & Recipients in `Config.gs`
 Open `Config.gs` and fill in your environment-specific values:
-- `RECIPIENT_EMAIL` / `BCC_EMAILS` (leave `RECIPIENT_EMAIL` blank to default to the active Google account)
+- `RECIPIENT_EMAIL` (leave blank `''` to default to the active Google account)
+- `CLASS_REMINDER.BCC_EMAILS` and `ASSIGNMENT_DIGEST.BCC_EMAILS` (set to your division/batch mailing lists, or `''` for personal-only use)
 - `CALENDARS[1].id` (your shared division Google Calendar ID)
 - `PRIVACY.SHARED_EVENT_CREATORS` (your institution's official scheduling sender addresses)
 - `ASSIGNMENT_DIGEST.WISENET_SENDER` (your LMS notification sender address)
 ```javascript
 RECIPIENT_EMAIL: 'your.email@spjimr.org',
-BCC_EMAILS: ['classmate1@spjimr.org', 'classmate2@spjimr.org'],
+CLASS_REMINDER: {
+  BCC_EMAILS: 'your-division-list@spjimr.org', // or '' for personal-only
+  ...
+},
+ASSIGNMENT_DIGEST: {
+  BCC_EMAILS: 'your-batch-list@spjimr.org',    // or '' for personal-only
+  ...
+}
 ```
 
 ### 5. Enable AI-First Faculty Email Analysis (Free Gemini API Key)
@@ -77,13 +89,13 @@ When `GEMINI_API_KEY` is set, the assistant uses **`gemini-2.5-flash`** (batched
 3. Complete the Google OAuth consent prompt when asked (if Google shows an *"App isn't verified"* warning for your personal script, click **Advanced → Go to SPJIMR Study Assistant (unsafe)**).
 4. Inspect the **Execution Log** to verify today's merged classes and AI-analyzed assignments.
 5. *(Optional)* Run **`testSendClassReminder`** and **`testSendAssignmentDigest`** to check how the emails look in your inbox.
-6. Select **`setupTriggers`** and click **Run** once to install the Saturday/Sunday 8 AM class triggers and the daily 8 AM 5-day digest check.
+6. Select **`setupTriggers`** and click **Run** once to install the Saturday/Sunday 8 AM class triggers and the daily 8 AM 7-day digest check.
    - Verify under **Triggers** (clock icon) that **`checkWeekendClassReminder`** (2 weekend triggers) and **`checkAssignmentDigest`** are active.
 
 ## Useful Maintenance Functions
 - `testRunAll()` — Safe diagnostic run (respects idempotency locks; will not double-send).
-- `testDryRunPreview()` — Prints both email previews to Logs without sending anything.
+- `testDryRunPreview()` — Prints both email previews to Logs and emails them only to `DRY_RUN_RECIPIENT_EMAIL` (no BCC, no idempotency state change).
 - `testSendClassReminder()` / `testSendAssignmentDigest()` — Force-sends a test email immediately.
-- `resetIdempotencyState()` — Clears stored daily/5-day send locks if you want scheduled triggers to re-send.
+- `resetIdempotencyState()` — Clears stored daily/7-day send locks if you want scheduled triggers to re-send.
 - `clearGeminiCache()` — Clears cached AI parses so faculty emails are re-analyzed on the next run.
 - `removeAllTriggers()` — Pauses all automated triggers.

@@ -2,7 +2,7 @@
  * EmailTemplates.gs
  * Clean, mobile-friendly HTML + plain-text email formatters for:
  *   1. Daily Class & URL Reminder
- *   2. 5-Day Assignment & Deadline Digest
+ *   2. 7-Day Assignment & Deadline Digest
  */
 
 /**
@@ -106,6 +106,8 @@ function buildDailyClassEmail(classes, now) {
     plainLines.push('   Link: ' + (cls.joinUrl || 'Link not posted yet'));
   });
   plainLines.push('');
+  const builtWithLine = getBuiltWithLovePlainLine_();
+  if (builtWithLine) plainLines.push(builtWithLine);
   plainLines.push(nextReminderLine);
 
   return {
@@ -116,7 +118,7 @@ function buildDailyClassEmail(classes, now) {
 }
 
 /**
- * Builds subject, HTML body, and plain-text body for the 5-Day Assignment & Deadline Digest.
+ * Builds subject, HTML body, and plain-text body for the Assignment & Deadline Digest.
  *
  * @param {{ urgent: Array<Object>, upcoming: Array<Object>, submitted: Array<Object>, stats: Object }} digestData
  * @param {Date=} now
@@ -131,17 +133,21 @@ function buildAssignmentDigestEmail(digestData, now, nextDigestDate) {
   const submitted = digestData.submitted || [];
   const hideSubmissions = Boolean(
     (digestData.stats && digestData.stats.broadcastMode) ||
-    (isBroadcastMode() && CONFIG.PRIVACY && CONFIG.PRIVACY.HIDE_PERSONAL_SUBMISSIONS)
+    (isBroadcastMode('ASSIGNMENT') && CONFIG.PRIVACY && CONFIG.PRIVACY.HIDE_PERSONAL_SUBMISSIONS)
   );
 
   const subject = '[SPJIMR] Deadlines Digest - ' + urgent.length + ' Pending, ' + upcoming.length + ' Upcoming';
 
+  const urgentDays = CONFIG.ASSIGNMENT_DIGEST.URGENT_WINDOW_DAYS || 7;
+  const lookaheadDays = CONFIG.ASSIGNMENT_DIGEST.CALENDAR_LOOKAHEAD_DAYS || 45;
+  const intervalDays = CONFIG.ASSIGNMENT_DIGEST.INTERVAL_DAYS || 7;
+
   const summaryBar =
     '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-bottom:20px;">' +
       '<tr>' +
-        renderStatCard_('Due <= 5 Days', urgent.length, '#dc2626', '#fef2f2') +
+        renderStatCard_('Due <= ' + urgentDays + ' Days', urgent.length, '#dc2626', '#fef2f2') +
         '<td width="10"></td>' +
-        renderStatCard_('Upcoming (5–45d)', upcoming.length, '#2563eb', '#eff6ff') +
+        renderStatCard_('Upcoming (' + urgentDays + '–' + lookaheadDays + 'd)', upcoming.length, '#2563eb', '#eff6ff') +
         (hideSubmissions
           ? ''
           : '<td width="10"></td>' + renderStatCard_('Submitted', submitted.length, '#16a34a', '#f0fdf4')) +
@@ -183,7 +189,7 @@ function buildAssignmentDigestEmail(digestData, now, nextDigestDate) {
     : 'Shared batch deliverables from Wisenet &amp; Faculty emails (' + CONFIG.ASSIGNMENT_DIGEST.GMAIL_LOOKBACK_DAYS + 'd lookback)';
 
   const htmlBody = wrapEmailLayout_(
-    '5-Day Assignment & Deadline Digest',
+    intervalDays + '-Day Assignment & Deadline Digest',
     'Generated ' + dateDisplay + ' &bull; ' + subtitleSource,
     sections.join('')
   );
@@ -191,15 +197,17 @@ function buildAssignmentDigestEmail(digestData, now, nextDigestDate) {
   const plainLines = [
     'SPJIMR Deadlines Digest (' + dateDisplay + ')',
     '============================================================',
-    'Urgent (<=5 days): ' + urgent.length + ' | Upcoming: ' + upcoming.length + (hideSubmissions ? '' : ' | Submitted: ' + submitted.length),
+    'Urgent (<=' + urgentDays + ' days): ' + urgent.length + ' | Upcoming: ' + upcoming.length + (hideSubmissions ? '' : ' | Submitted: ' + submitted.length),
     ''
   ];
 
-  appendPlainSection_(plainLines, '1. URGENT / DUE WITHIN 5 DAYS (PENDING)', urgent);
-  appendPlainSection_(plainLines, '2. UPCOMING LATER (5-45 DAYS)', upcoming);
+  appendPlainSection_(plainLines, '1. URGENT / DUE WITHIN ' + urgentDays + ' DAYS (PENDING)', urgent);
+  appendPlainSection_(plainLines, '2. UPCOMING LATER (' + urgentDays + '-' + lookaheadDays + ' DAYS)', upcoming);
   if (!hideSubmissions) {
     appendPlainSection_(plainLines, '3. RECENTLY SUBMITTED', submitted);
   }
+  const builtWithLine = getBuiltWithLovePlainLine_();
+  if (builtWithLine) plainLines.push(builtWithLine);
   plainLines.push(nextDigestLine);
 
   return {
@@ -209,9 +217,25 @@ function buildAssignmentDigestEmail(digestData, now, nextDigestDate) {
   };
 }
 
+function getBuiltWithLovePlainLine_() {
+  const url = String(CONFIG.GITHUB_REPO_URL || '').trim();
+  if (!url) return '';
+  return 'Built with ❤️ — Source on GitHub: ' + url;
+}
+
 function renderNextScheduleBanner_(text) {
+  const repoUrl = String(CONFIG.GITHUB_REPO_URL || '').trim();
+  const repoHtml = repoUrl
+    ? '<div style="margin-bottom:6px;color:#475569;">' +
+        'Built with <span style="color:#e11d48;">&#10084;&#65039;</span> &bull; Source on ' +
+        '<a href="' + escapeAttr_(repoUrl) + '" style="color:#1a73e8;font-weight:600;text-decoration:none;">GitHub</a> ' +
+        '<span style="color:#64748b;">(' + escapeHtml_(repoUrl.replace(/^https?:\/\//i, '')) + ')</span>' +
+      '</div>'
+    : '';
+
   return '<div style="margin-top:16px;padding:10px 14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:12px;color:#334155;">' +
-    '<strong>Schedule:</strong> ' + escapeHtml_(text) +
+    repoHtml +
+    '<div><strong>Schedule:</strong> ' + escapeHtml_(text) + '</div>' +
   '</div>';
 }
 
