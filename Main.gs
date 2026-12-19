@@ -14,18 +14,20 @@ function setupTriggers() {
   if (CONFIG.CLASS_REMINDER.TRIGGER_MODE === 'WEEKEND_FIXED') {
     const sendHour = CONFIG.CLASS_REMINDER.WEEKEND_SEND_HOUR_IST;
 
-    // 1. Saturday Class Reminder (~8:00 AM IST)
+    // 1. Saturday Class Reminder (~8:00 AM IST +/-15m)
     ScriptApp.newTrigger('checkWeekendClassReminder')
       .timeBased()
       .onWeekDay(ScriptApp.WeekDay.SATURDAY)
       .atHour(sendHour)
+      .nearMinute(0)
       .create();
 
-    // 2. Sunday Class Reminder (~8:00 AM IST)
+    // 2. Sunday Class Reminder (~8:00 AM IST +/-15m)
     ScriptApp.newTrigger('checkWeekendClassReminder')
       .timeBased()
       .onWeekDay(ScriptApp.WeekDay.SUNDAY)
       .atHour(sendHour)
+      .nearMinute(0)
       .create();
   } else {
     // Daily Morning Planner (~4:30 AM IST)
@@ -48,11 +50,12 @@ function setupTriggers() {
     runMorningPlanner();
   }
 
-  // 3. Daily Assignment Digest Check (~8:00 AM IST; sends once every 7 days)
+  // 3. Daily Assignment Digest Check (~8:00 AM IST +/-15m; sends once every 7 days)
   ScriptApp.newTrigger('checkAssignmentDigest')
     .timeBased()
     .everyDays(1)
     .atHour(CONFIG.ASSIGNMENT_DIGEST.CHECK_HOUR_IST)
+    .nearMinute(0)
     .create();
 
   Logger.log(
