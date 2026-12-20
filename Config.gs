@@ -127,6 +127,9 @@ const CONFIG = {
 
     WISENET_SENDER: 'lms-admin@spjimr.org',
     FACULTY_DOMAIN: 'spjimr.org',
+    // Explicit subject prefix allowing the script owner to add verbal/offline announcements
+    // by emailing themselves (e.g. Subject: "[DIGEST] Micro Quiz 2"). Leave '' to disable.
+    MANUAL_SELF_NOTE_PREFIX: '[DIGEST]',
     NON_SUBMISSION_PHRASES: [
       'should not be submitted',
       'should not be uploaded',

@@ -219,6 +219,10 @@ function scanGmailDeliverablesAndReceipts_(now, hideSubmissions) {
     'newer_than:' + lookback + 'd from:' + CONFIG.ASSIGNMENT_DIGEST.WISENET_SENDER,
     'newer_than:' + lookback + 'd from:@' + CONFIG.ASSIGNMENT_DIGEST.FACULTY_DOMAIN + ' -from:' + CONFIG.ASSIGNMENT_DIGEST.WISENET_SENDER
   ];
+  const manualPrefix = String(CONFIG.ASSIGNMENT_DIGEST.MANUAL_SELF_NOTE_PREFIX || '').trim();
+  if (manualPrefix) {
+    queries.push('newer_than:' + lookback + 'd from:me subject:"' + manualPrefix + '"');
+  }
   if (!hideSubmissions) {
     queries.splice(1, 0, 'newer_than:' + lookback + 'd ("Turnitin Digital Receipt" OR "You have submitted your assignment submission")');
   }
@@ -361,7 +365,26 @@ function classifyGmailMessage_(msg, hideSubmissions) {
     }
   }
 
-  // 4. Faculty / Admin email from *@spjimr.org
+  // 4. Manual [DIGEST] self-note from the script owner (for verbally announced deadlines/exams)
+  if (isManualSelfNoteEmail_(from, subject)) {
+    const prefix = String(CONFIG.ASSIGNMENT_DIGEST.MANUAL_SELF_NOTE_PREFIX || '').trim();
+    const cleanSubject = subject.slice(prefix.length).replace(/^[\s:\-–]+/, '').trim() || subject;
+    return {
+      deliverable: null,
+      receipt: null,
+      facultyCandidate: {
+        msgId: msgId,
+        subject: cleanSubject,
+        from: from,
+        body: body,
+        sentDate: sentDate,
+        gmailUrl: gmailUrl,
+        isManualSelfNote: true
+      }
+    };
+  }
+
+  // 5. Faculty / Admin email from *@spjimr.org
   if (lowerFrom.indexOf('@' + CONFIG.ASSIGNMENT_DIGEST.FACULTY_DOMAIN) !== -1) {
     if (lowerSubject.indexOf("today's classes") !== -1 ||
         lowerSubject.indexOf('deadlines digest') !== -1) {
@@ -381,12 +404,32 @@ function classifyGmailMessage_(msg, hideSubmissions) {
         from: from,
         body: body,
         sentDate: sentDate,
-        gmailUrl: gmailUrl
+        gmailUrl: gmailUrl,
+        isManualSelfNote: false
       }
     };
   }
 
   return { deliverable: null, receipt: null, facultyCandidate: null };
+}
+
+/**
+ * Allows self-sent emails ONLY from the script owner when the subject starts with MANUAL_SELF_NOTE_PREFIX
+ * (e.g. "[DIGEST] Micro Quiz 2"). Prevents peer spoofing while supporting verbal/offline schedule notes.
+ *
+ * @param {string} from
+ * @param {string} subject
+ * @returns {boolean}
+ */
+function isManualSelfNoteEmail_(from, subject) {
+  const prefix = String(CONFIG.ASSIGNMENT_DIGEST.MANUAL_SELF_NOTE_PREFIX || '').trim();
+  if (!prefix) return false;
+  if (String(subject || '').trim().toLowerCase().indexOf(prefix.toLowerCase()) !== 0) {
+    return false;
+  }
+  const ownerEmail = String(Session.getActiveUser().getEmail() || '').toLowerCase().trim();
+  const senderEmail = extractEmailAddress_(from);
+  return Boolean(ownerEmail && senderEmail && senderEmail === ownerEmail);
 }
 
 /**
@@ -576,16 +619,18 @@ function parseTurnitinReceiptBody_(body, fallbackDate) {
  * @param {string} gmailUrl
  * @returns {Object|null}
  */
-function parseFacultyDeadlineEmail_(subject, body, from, sentDate, gmailUrl) {
+function parseFacultyDeadlineEmail_(subject, body, from, sentDate, gmailUrl, isManualSelfNote) {
   const lowerSubject = subject.toLowerCase();
   const lowerBody = body.toLowerCase();
 
-  if (!looksLikeFacultyDeliverable_(lowerSubject, lowerBody)) {
+  if (!isManualSelfNote && !looksLikeFacultyDeliverable_(lowerSubject, lowerBody)) {
     return null;
   }
 
   // Look for explicit deadline / due date cues (scan all matches in case an earlier mention is non-date prose)
-  const deadlineRegex = /(?:submission\s+)?(?:deadline|due\s*(?:date|on|by)?|submit\s+(?:on\s+or\s+)?by|last\s+date(?:\s+of\s+submission)?)\s*[:\-–]?\s*([^\n\r;]+)/gi;
+  const deadlineRegex = isManualSelfNote
+    ? /(?:submission\s+)?(?:deadline|due\s*(?:date|on|by)?|submit\s+(?:on\s+or\s+)?by|last\s+date(?:\s+of\s+submission)?|when|date|on)\s*[:\-–]?\s*([^\n\r;]+)/gi
+    : /(?:submission\s+)?(?:deadline|due\s*(?:date|on|by)?|submit\s+(?:on\s+or\s+)?by|last\s+date(?:\s+of\s+submission)?)\s*[:\-–]?\s*([^\n\r;]+)/gi;
 
   let dueDate = null;
   let dueDateRaw = '';
@@ -603,6 +648,19 @@ function parseFacultyDeadlineEmail_(subject, body, from, sentDate, gmailUrl) {
     }
   }
 
+  // For manual [DIGEST] self-notes, also allow a standalone date line in the body
+  if (!dueDate && isManualSelfNote) {
+    const lines = body.split(/\r?\n/);
+    for (let li = 0; li < lines.length; li++) {
+      const lineParsed = parseFlexibleSpjimrDate_(lines[li].trim());
+      if (lineParsed) {
+        dueDate = lineParsed;
+        dueDateRaw = lines[li].trim();
+        break;
+      }
+    }
+  }
+
   // Require a parsed deadline to treat as a concrete deliverable via regex
   if (!dueDate) {
     return null;
@@ -612,18 +670,21 @@ function parseFacultyDeadlineEmail_(subject, body, from, sentDate, gmailUrl) {
   const weightMatch = body.match(/(\d{1,3}\s*%\s*(?:weight(?:age)?|marks|grade)|weight(?:age)?\s*[:\-]?\s*\d{1,3}\s*%)/i);
   const description = weightMatch ? weightMatch[1].replace(/\s+/g, ' ').trim() : '';
 
-  const course = inferCourseFromSubject_(subject);
+  const course = inferCourseFromSubject_(subject) || extractFieldFromBody_(body, 'Course');
   let title = subject.replace(/^(?:re|fw|fwd)\s*:\s*/gi, '').trim();
-  const type = /\bfeedback\b/i.test(title) ? 'Feedback' : 'Assignment';
+  let type = 'Assignment';
+  if (/\bfeedback\b/i.test(title)) type = 'Feedback';
+  else if (/\bquiz\b/i.test(title)) type = 'Quiz';
+  else if (/\bexam\b/i.test(title)) type = 'Exam';
 
   return {
     title: title,
-    course: course || extractSenderName_(from),
+    course: course || (isManualSelfNote ? 'SPJIMR' : extractSenderName_(from)),
     type: type,
     description: description,
     dueDate: dueDate,
     dueDateRaw: dueDateRaw,
-    source: 'Prof. Email (' + extractSenderName_(from) + ')',
+    source: isManualSelfNote ? 'Class Announcement' : ('Prof. Email (' + extractSenderName_(from) + ')'),
     url: gmailUrl,
     gmailUrl: gmailUrl,
     sentDate: sentDate
@@ -681,7 +742,7 @@ function analyzeFacultyEmails_(candidates, now) {
   if (!useAi) {
     const regexResults = [];
     candidates.forEach(function (c) {
-      const item = parseFacultyDeadlineEmail_(c.subject, c.body, c.from, c.sentDate, c.gmailUrl);
+      const item = parseFacultyDeadlineEmail_(c.subject, c.body, c.from, c.sentDate, c.gmailUrl, c.isManualSelfNote);
       if (item) regexResults.push(item);
     });
     return regexResults;
@@ -740,7 +801,7 @@ function analyzeFacultyEmails_(candidates, now) {
     }
 
     batch.forEach(function (c) {
-      const fallback = parseFacultyDeadlineEmail_(c.subject, c.body, c.from, c.sentDate, c.gmailUrl);
+      const fallback = parseFacultyDeadlineEmail_(c.subject, c.body, c.from, c.sentDate, c.gmailUrl, c.isManualSelfNote);
       if (fallback) results.push(fallback);
     });
   }
@@ -764,7 +825,7 @@ function analyzeFacultyBatchWithGemini_(batch, apiKey, props, now) {
   const emailPayload = batch.map(function (c) {
     return {
       id: c.msgId,
-      from: c.from,
+      from: c.isManualSelfNote ? 'Manual [DIGEST] Class Announcement' : c.from,
       sentIst: c.sentDate ? formatInTz(c.sentDate, 'yyyy-MM-dd HH:mm') : '',
       subject: c.subject,
       body: c.body.slice(0, maxChars)
@@ -772,7 +833,7 @@ function analyzeFacultyBatchWithGemini_(batch, apiKey, props, now) {
   });
 
   const privacyRule = isBroadcastMode('ASSIGNMENT')
-    ? 'IMPORTANT PRIVACY RULE: This digest will be broadcast to the SPJIMR PGPM2027 batch. Set isDeliverable=false for ANY personal 1-on-1 email, individual makeup/extension, personal grade/feedback, fee/hostel/disciplinary notice, or anything directed at a single student rather than the whole class/batch.'
+    ? 'IMPORTANT PRIVACY RULE: This digest will be broadcast to the SPJIMR PGPM2027 batch. Set isDeliverable=false for ANY personal 1-on-1 email, individual makeup/extension, personal grade/feedback, fee/hostel/disciplinary notice, or anything directed at a single student rather than the whole class/batch. (Exception: items from "Manual [DIGEST] Class Announcement" are intentional class-wide notes added by the coordinator and should be parsed normally.)'
     : '';
 
   const prompt = [
@@ -819,7 +880,7 @@ function analyzeFacultyBatchWithGemini_(batch, apiKey, props, now) {
 
       const item = {
         title: String(entry.title || src.subject).trim(),
-        course: String(entry.course || inferCourseFromSubject_(src.subject) || extractSenderName_(src.from)).trim(),
+        course: String(entry.course || inferCourseFromSubject_(src.subject) || (src.isManualSelfNote ? 'SPJIMR' : extractSenderName_(src.from))).trim(),
         type: entry.type || 'Assignment',
         actionType: actionType,
         description: String(entry.description || '').trim(),
@@ -827,7 +888,7 @@ function analyzeFacultyBatchWithGemini_(batch, apiKey, props, now) {
         dueDateIso: validDue ? validDue.toISOString() : null,
         sentDate: src.sentDate || null,
         sentDateIso: src.sentDate ? src.sentDate.toISOString() : null,
-        source: 'Prof. Email (' + extractSenderName_(src.from) + ')',
+        source: src.isManualSelfNote ? 'Class Announcement' : ('Prof. Email (' + extractSenderName_(src.from) + ')'),
         url: src.gmailUrl,
         gmailUrl: src.gmailUrl
       };

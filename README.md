@@ -92,7 +92,8 @@ When `GEMINI_API_KEY` is set, the assistant uses **`gemini-2.5-flash`** (batched
 6. Select **`setupTriggers`** and click **Run** once to install the Saturday/Sunday 8 AM class triggers and the daily 8 AM 7-day digest check.
    - Verify under **Triggers** (clock icon) that **`checkWeekendClassReminder`** (2 weekend triggers) and **`checkAssignmentDigest`** are active.
 
-## Useful Maintenance Functions
+## Useful Maintenance & Manual Entry
+- **Add verbal/offline deadlines manually:** Email yourself (`From` and `To` your script account) with a subject starting with **`[DIGEST]`** (e.g. Subject: `[DIGEST] CFM Quiz 2`, Body: `Course: CFM` / `On Wednesday 24 Dec 2026 @ 5:00 PM`). Normal self-emails without `[DIGEST]` stay blocked for privacy.
 - `testRunAll()` — Safe diagnostic run (respects idempotency locks; will not double-send).
 - `testDryRunPreview()` — Prints both email previews to Logs and emails them only to `DRY_RUN_RECIPIENT_EMAIL` (no BCC, no idempotency state change).
 - `testSendClassReminder()` / `testSendAssignmentDigest()` — Force-sends a test email immediately.
