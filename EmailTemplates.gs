@@ -264,7 +264,8 @@ function renderDigestSection_(heading, items, accentColor, emptyMessage) {
       if (item.source) metaParts.push('Source: ' + item.source);
 
       const linkHtml = item.url
-        ? ' &bull; <a href="' + escapeAttr_(item.url) + '" style="color:#1a73e8;text-decoration:none;font-weight:600;">Open &rarr;</a>'
+        ? ' &bull; <a href="' + escapeAttr_(item.url) + '" style="color:#1a73e8;text-decoration:none;font-weight:600;">' +
+          escapeHtml_(getDigestLinkLabel_(item.url)) + ' &rarr;</a>'
         : '';
 
       return '<div style="border:1px solid #e5e7eb;border-left:4px solid ' + accentColor + ';border-radius:8px;padding:12px 14px;margin-bottom:10px;background:#ffffff;">' +
@@ -335,6 +336,13 @@ function getJoinButtonLabel_(url) {
   if (/meet\.google\.com/i.test(url)) return 'Join Meet';
   if (/teams\.microsoft\.com/i.test(url)) return 'Join Teams';
   return 'Join Class';
+}
+
+function getDigestLinkLabel_(url) {
+  if (/(zoom\.us|meet\.google\.com|teams\.microsoft\.com)/i.test(url)) {
+    return getJoinButtonLabel_(url);
+  }
+  return 'Open';
 }
 
 function escapeHtml_(str) {

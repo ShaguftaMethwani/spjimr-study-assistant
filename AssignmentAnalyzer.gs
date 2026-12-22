@@ -555,8 +555,7 @@ function parseWisenetReminderEmail_(subject, body, gmailUrl, sentDate) {
   }
 
   const dueDate = whenStr ? parseFlexibleSpjimrDate_(whenStr) : null;
-  const directLinks = extractUrlsFromEvent_('', body);
-  const wisenetUrl = directLinks.length > 0 ? directLinks[0] : gmailUrl;
+  const wisenetUrl = extractSharedActionUrl_(body, gmailUrl);
 
   return {
     title: cleanTitle,
@@ -677,6 +676,8 @@ function parseFacultyDeadlineEmail_(subject, body, from, sentDate, gmailUrl, isM
   else if (/\bquiz\b/i.test(title)) type = 'Quiz';
   else if (/\bexam\b/i.test(title)) type = 'Exam';
 
+  const sharedUrl = extractSharedActionUrl_(body, gmailUrl);
+
   return {
     title: title,
     course: course || (isManualSelfNote ? 'SPJIMR' : extractSenderName_(from)),
@@ -685,10 +686,46 @@ function parseFacultyDeadlineEmail_(subject, body, from, sentDate, gmailUrl, isM
     dueDate: dueDate,
     dueDateRaw: dueDateRaw,
     source: isManualSelfNote ? 'Class Announcement' : ('Prof. Email (' + extractSenderName_(from) + ')'),
-    url: gmailUrl,
+    url: sharedUrl,
     gmailUrl: gmailUrl,
     sentDate: sentDate
   };
+}
+
+/**
+ * Extracts a shared meeting/LMS/form URL from an email body (ignoring institutional footer
+ * social links and preferences links), prioritizing Zoom/Meet/Teams then Wisenet/Forms/Drive.
+ *
+ * @param {string} body
+ * @param {string} fallbackUrl
+ * @returns {string}
+ */
+function extractSharedActionUrl_(body, fallbackUrl) {
+  const urls = extractUrlsFromEvent_('', body);
+  const filtered = urls.filter(function (u) {
+    const lower = u.toLowerCase();
+    if (/^https?:\/\/(?:www\.)?spjimr\.org\/?$/.test(lower)) return false;
+    if (/(?:linkedin|instagram|youtube|facebook|twitter|quora|reddit)\.com\/|^https?:\/\/x\.com\//i.test(lower)) return false;
+    if (/unsubscribe|notificationpreferences/i.test(lower)) return false;
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    return fallbackUrl || '';
+  }
+
+  const meetingUrl = pickPrimaryJoinUrl_(filtered);
+  if (meetingUrl && /(zoom\.us|meet\.google\.com|teams\.microsoft\.com|webex\.com)/i.test(meetingUrl)) {
+    return meetingUrl;
+  }
+
+  for (let i = 0; i < filtered.length; i++) {
+    if (/(wisenet\.spjimr\.org|forms\.gle|docs\.google\.com|drive\.google\.com)/i.test(filtered[i])) {
+      return filtered[i];
+    }
+  }
+
+  return filtered[0];
 }
 
 /**
@@ -772,6 +809,12 @@ function analyzeFacultyEmails_(candidates, now) {
           obj.url = '';
           obj.gmailUrl = '';
         }
+        if (!obj.url || obj.url.indexOf('mail.google.com') !== -1) {
+          const upgradedUrl = extractSharedActionUrl_(c.body, stripPersonalLinks ? '' : (obj.gmailUrl || c.gmailUrl || ''));
+          if (upgradedUrl) {
+            obj.url = upgradedUrl;
+          }
+        }
         results.push(obj);
         return;
       } catch (e) {
@@ -841,6 +884,7 @@ function analyzeFacultyBatchWithGemini_(batch, apiKey, props, now) {
     'Today is ' + formatInTz(now, 'yyyy-MM-dd') + '.',
     'Analyze each email in the JSON array below and decide whether it announces, reminds, updates, or cancels a student academic deliverable (assignment, project, case write-up, quiz, exam, viva, peer evaluation, or course feedback).',
     'Set isDeliverable=false for: general announcements, class reschedules without a submission, club/placement emails, optional/ungraded practice exercises, placeholder/dummy tests, or emails saying NOT to submit.',
+    'IMPORTANT EXCEPTION FOR MANUAL [DIGEST] NOTES: Any email with from="Manual [DIGEST] Class Announcement" is an explicit class-wide event or deadline added manually by the coordinator—set isDeliverable=true whenever it gives a date/time for a quiz, exam, assignment, doubt-solving session, or review session (even if no file submission is required).',
     privacyRule,
     'Return a JSON array with ONE object per input email, preserving the exact "id":',
     '[{"id":"...","isDeliverable":true|false,"actionType":"new_or_reminder|deadline_update|cancelled|non_submission","title":"concise deliverable name","course":"course name or short code","type":"Assignment|Feedback|Quiz|Exam","dueIso":"YYYY-MM-DDTHH:mm:ss+05:30 or null","description":"brief note e.g. Group, 40% weight, Deadline extended"}]',
@@ -878,6 +922,8 @@ function analyzeFacultyBatchWithGemini_(batch, apiKey, props, now) {
       const dueDate = entry.dueIso ? new Date(entry.dueIso) : null;
       const validDue = dueDate && !isNaN(dueDate.getTime()) ? dueDate : null;
 
+      const sharedUrl = extractSharedActionUrl_(src.body, src.gmailUrl);
+
       const item = {
         title: String(entry.title || src.subject).trim(),
         course: String(entry.course || inferCourseFromSubject_(src.subject) || (src.isManualSelfNote ? 'SPJIMR' : extractSenderName_(src.from))).trim(),
@@ -889,7 +935,7 @@ function analyzeFacultyBatchWithGemini_(batch, apiKey, props, now) {
         sentDate: src.sentDate || null,
         sentDateIso: src.sentDate ? src.sentDate.toISOString() : null,
         source: src.isManualSelfNote ? 'Class Announcement' : ('Prof. Email (' + extractSenderName_(src.from) + ')'),
-        url: src.gmailUrl,
+        url: sharedUrl,
         gmailUrl: src.gmailUrl
       };
 
