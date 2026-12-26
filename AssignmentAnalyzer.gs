@@ -147,9 +147,9 @@ function analyzeAssignmentsAndDeadlines(referenceDate) {
     }
 
     if (!item.dueDate) {
-      // Undated faculty deliverable mentioned recently -> surface in urgent/pending so it isn't missed
-      item.isDueSoon = true;
-      urgent.push(item);
+      // Undated faculty deliverables default to Upcoming / Due Later rather than Urgent
+      item.isDueSoon = false;
+      upcoming.push(item);
       return;
     }
 
@@ -245,11 +245,12 @@ function scanGmailDeliverablesAndReceipts_(now, hideSubmissions) {
     }
 
     threads.forEach(function (thread) {
+      const threadId = thread.getId ? thread.getId() : '';
       let messages = [];
       try {
         messages = thread.getMessages();
       } catch (err) {
-        Logger.log('Failed reading messages for thread ' + thread.getId() + ': ' + err.message);
+        Logger.log('Failed reading messages for thread ' + threadId + ': ' + err.message);
         errors++;
         return;
       }
@@ -261,7 +262,7 @@ function scanGmailDeliverablesAndReceipts_(now, hideSubmissions) {
         messagesProcessed++;
 
         try {
-          const parsed = classifyGmailMessage_(msg, hideSubmissions);
+          const parsed = classifyGmailMessage_(msg, hideSubmissions, threadId);
           if (parsed.deliverable) {
             deliverables.push(parsed.deliverable);
           } else if (parsed.receipt) {
@@ -297,7 +298,7 @@ function scanGmailDeliverablesAndReceipts_(now, hideSubmissions) {
  * @param {GoogleAppsScript.Gmail.GmailMessage} msg
  * @returns {{ deliverable: Object|null, receipt: Object|null, facultyCandidate: Object|null }}
  */
-function classifyGmailMessage_(msg, hideSubmissions) {
+function classifyGmailMessage_(msg, hideSubmissions, threadId) {
   const msgId = msg.getId();
   const subject = String(msg.getSubject() || '').trim();
   const from = String(msg.getFrom() || '').trim();
@@ -361,6 +362,8 @@ function classifyGmailMessage_(msg, hideSubmissions) {
       lowerSubject.indexOf('[reminder]') === 0) {
     const wisenetItem = parseWisenetReminderEmail_(subject, body, gmailUrl, sentDate);
     if (wisenetItem) {
+      wisenetItem.threadId = threadId || '';
+      wisenetItem.emailSubject = subject;
       return { deliverable: wisenetItem, receipt: null, facultyCandidate: null };
     }
   }
@@ -374,6 +377,7 @@ function classifyGmailMessage_(msg, hideSubmissions) {
       receipt: null,
       facultyCandidate: {
         msgId: msgId,
+        threadId: threadId || '',
         subject: cleanSubject,
         from: from,
         body: body,
@@ -400,6 +404,7 @@ function classifyGmailMessage_(msg, hideSubmissions) {
       receipt: null,
       facultyCandidate: {
         msgId: msgId,
+        threadId: threadId || '',
         subject: subject,
         from: from,
         body: body,
@@ -780,7 +785,11 @@ function analyzeFacultyEmails_(candidates, now) {
     const regexResults = [];
     candidates.forEach(function (c) {
       const item = parseFacultyDeadlineEmail_(c.subject, c.body, c.from, c.sentDate, c.gmailUrl, c.isManualSelfNote);
-      if (item) regexResults.push(item);
+      if (item) {
+        item.threadId = c.threadId || '';
+        item.emailSubject = c.subject || '';
+        regexResults.push(item);
+      }
     });
     return regexResults;
   }
@@ -815,6 +824,8 @@ function analyzeFacultyEmails_(candidates, now) {
             obj.url = upgradedUrl;
           }
         }
+        obj.threadId = obj.threadId || c.threadId || '';
+        obj.emailSubject = obj.emailSubject || c.subject || '';
         results.push(obj);
         return;
       } catch (e) {
@@ -845,7 +856,11 @@ function analyzeFacultyEmails_(candidates, now) {
 
     batch.forEach(function (c) {
       const fallback = parseFacultyDeadlineEmail_(c.subject, c.body, c.from, c.sentDate, c.gmailUrl, c.isManualSelfNote);
-      if (fallback) results.push(fallback);
+      if (fallback) {
+        fallback.threadId = c.threadId || '';
+        fallback.emailSubject = c.subject || '';
+        results.push(fallback);
+      }
     });
   }
 
@@ -883,7 +898,7 @@ function analyzeFacultyBatchWithGemini_(batch, apiKey, props, now) {
     'You are an academic assistant for an SPJIMR PGPM MBA student (timezone Asia/Kolkata +05:30).',
     'Today is ' + formatInTz(now, 'yyyy-MM-dd') + '.',
     'Analyze each email in the JSON array below and decide whether it announces, reminds, updates, or cancels a student academic deliverable (assignment, project, case write-up, quiz, exam, viva, peer evaluation, or course feedback).',
-    'Set isDeliverable=false for: general announcements, class reschedules without a submission, club/placement emails, optional/ungraded practice exercises, placeholder/dummy tests, or emails saying NOT to submit.',
+    'Set isDeliverable=false for: general announcements, class reschedules without a submission, club/placement emails, optional/ungraded practice exercises, placeholder/dummy tests, emails saying NOT to submit, or follow-up replies that only announce an LMS/submission link was created or clarify an existing assignment without giving a new deadline (unless extending/updating or cancelling the date, in which case use actionType="deadline_update" or "cancelled").',
     'IMPORTANT EXCEPTION FOR MANUAL [DIGEST] NOTES: Any email with from="Manual [DIGEST] Class Announcement" is an explicit class-wide event or deadline added manually by the coordinator—set isDeliverable=true whenever it gives a date/time for a quiz, exam, assignment, doubt-solving session, or review session (even if no file submission is required).',
     privacyRule,
     'Return a JSON array with ONE object per input email, preserving the exact "id":',
@@ -936,7 +951,9 @@ function analyzeFacultyBatchWithGemini_(batch, apiKey, props, now) {
         sentDateIso: src.sentDate ? src.sentDate.toISOString() : null,
         source: src.isManualSelfNote ? 'Class Announcement' : ('Prof. Email (' + extractSenderName_(src.from) + ')'),
         url: sharedUrl,
-        gmailUrl: src.gmailUrl
+        gmailUrl: src.gmailUrl,
+        threadId: src.threadId || '',
+        emailSubject: src.subject || ''
       };
 
       cacheUpdates[cacheKey] = JSON.stringify(item);
@@ -1204,8 +1221,15 @@ function deduplicateDeliverables_(items) {
       }
 
       // Prefer Wisenet over Calendar, and keep whichever has richer metadata / dueDate
+      const existingHadNoDate = !existing.dueDate;
       if (!existing.dueDate && item.dueDate) {
         existing.dueDate = item.dueDate;
+        existing.dueDateIso = item.dueDateIso || item.dueDate.toISOString();
+        if (existingHadNoDate && item.source !== 'Class Announcement') {
+          existing.title = item.title;
+          existing.source = item.source;
+          if (item.course) existing.course = item.course;
+        }
       }
       if (!existing.description && item.description) {
         existing.description = item.description;
@@ -1225,6 +1249,20 @@ function deduplicateDeliverables_(items) {
 }
 
 /**
+ * Normalizes an email subject by stripping leading Re:/Fwd:/Fw: prefixes.
+ *
+ * @param {string} subject
+ * @returns {string}
+ */
+function normalizeSubjectBase_(subject) {
+  return String(subject || '')
+    .replace(/^(?:(?:re|fw|fwd)\s*:\s*)+/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
  * Checks whether two deliverable entries refer to the same assignment/feedback.
  *
  * @param {Object} a
@@ -1237,11 +1275,38 @@ function areSameDeliverable_(a, b, ignoreDateDiff) {
   const normB = normalizeTitleForMatch_(b.title);
   if (!normA || !normB) return false;
 
-  if (!ignoreDateDiff) {
-    // Same normalized title + within 24 hours of each other (or one missing dueDate)
-    const closeDates = !a.dueDate || !b.dueDate ||
-      Math.abs(a.dueDate.getTime() - b.dueDate.getTime()) <= 24 * 60 * 60 * 1000;
-    if (!closeDates) return false;
+  const closeDates = !a.dueDate || !b.dueDate ||
+    Math.abs(a.dueDate.getTime() - b.dueDate.getTime()) <= 24 * 60 * 60 * 1000;
+
+  if (!ignoreDateDiff && !closeDates) {
+    return false;
+  }
+
+  // Merge follow-up replies on the same Gmail thread (same base subject, or same course when undated/updating)
+  if (a.threadId && b.threadId && a.threadId === b.threadId) {
+    const subjA = normalizeSubjectBase_(a.emailSubject || a.title);
+    const subjB = normalizeSubjectBase_(b.emailSubject || b.title);
+    if (subjA && subjB && subjA === subjB) {
+      return true;
+    }
+    const courseA = normalizeTitleForMatch_(a.course);
+    const courseB = normalizeTitleForMatch_(b.course);
+    if (courseA && courseB && courseA === courseB && (!a.dueDate || !b.dueDate || ignoreDateDiff)) {
+      return true;
+    }
+  }
+
+  // Merge cross-thread undated follow-ups sharing the exact same course + numbered deliverable (e.g. Assignment 1)
+  if (!a.dueDate || !b.dueDate) {
+    const courseA = normalizeTitleForMatch_(a.course);
+    const courseB = normalizeTitleForMatch_(b.course);
+    if (courseA && courseB && courseA === courseB) {
+      const numA = normA.match(/\b(?:assignment|quiz|exam|case|project)\s*(\d+)\b/i);
+      const numB = normB.match(/\b(?:assignment|quiz|exam|case|project)\s*(\d+)\b/i);
+      if (numA && numB && numA[0].replace(/\s+/g, '') === numB[0].replace(/\s+/g, '')) {
+        return true;
+      }
+    }
   }
 
   if (normA === normB) return true;
